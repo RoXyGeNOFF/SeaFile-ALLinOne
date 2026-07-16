@@ -15,7 +15,9 @@ services:
     restart: unless-stopped
 
   seafile:
-    image: seafileltd/seafile-mc:latest
+    # Запинено на 11.x: install.sh и переменные ниже написаны под контракт конфигурации 11.x.
+    # На :latest приезжает 13.x с другим форматом конфигов — стенд молча ломается.
+    image: seafileltd/seafile-mc:11.0.13
     container_name: seafile
     depends_on:
       - db
@@ -26,14 +28,16 @@ services:
       - TIME_ZONE=${SEAFILE_TIME_ZONE}
       - SEAFILE_ADMIN_EMAIL=${SEAFILE_ADMIN_EMAIL}
       - SEAFILE_ADMIN_PASSWORD=${SEAFILE_ADMIN_PASSWORD}
-      - SEAFILE_SERVER_HOSTNAME=${SEAFILE_SERVER_HOSTNAME}
-      - SEAFILE_SERVER_PROTOCOL=http
+      # Порт в hostname обязателен: SERVICE_URL вычисляется отсюда и должен совпадать
+      # с реальным адресом за nginx (https://host:HTTPS_PORT)
+      - SEAFILE_SERVER_HOSTNAME=${SEAFILE_SERVER_HOSTNAME}:${HTTPS_PORT}
+      - SEAFILE_SERVER_PROTOCOL=https
     volumes:
       - ./seafile:/shared
     restart: unless-stopped
 
   nginx:
-    image: nginx:alpine
+    image: nginx:1.27-alpine
     container_name: seafile-nginx
     depends_on:
       - seafile

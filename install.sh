@@ -1,17 +1,44 @@
 #!/usr/bin/env bash
-set -e
+set -eu
 
 # Проверка на наличие .env
 if [ ! -f ".env" ]; then
   echo "❌ Файл .env не найден! Скопируйте .env.example и заполните свои значения:"
-  echo "cp .env.example .env && nano .env"
+  echo "cp .env.example .env && chmod 600 .env && nano .env"
   exit 1
 fi
+
+# В .env лежат root-пароль MariaDB и пароль админа — файл не должен быть читаем всей системой
+chmod 600 .env
 
 # Загружаем переменные
 set -o allexport
 source .env
 set +o allexport
+
+# Проверяем, что все обязательные переменные заданы
+for v in LOCAL_IP SEAFILE_SERVER_HOSTNAME HTTPS_PORT SEAFILE_ADMIN_EMAIL SEAFILE_ADMIN_PASSWORD MYSQL_ROOT_PASSWORD SEAFILE_TIME_ZONE; do
+  if [ -z "${!v:-}" ]; then
+    echo "❌ Не задана переменная $v в .env"
+    exit 1
+  fi
+done
+
+# Дефолтные пароли из .env.example использовать нельзя
+for v in SEAFILE_ADMIN_PASSWORD MYSQL_ROOT_PASSWORD; do
+  val="${!v}"
+  case "$val" in
+    ChangeMe123|ChangeDBPass123)
+      echo "❌ Смените $v в .env — дефолтный пароль использовать нельзя."
+      echo "   Сгенерировать: openssl rand -base64 24"
+      exit 1
+      ;;
+  esac
+  if [ "${#val}" -lt 12 ]; then
+    echo "❌ Пароль в $v короче 12 символов. Сгенерировать: openssl rand -base64 24"
+    exit 1
+  fi
+done
 
 echo "🚀 Установка Seafile (Docker) для локальной сети"
 echo "   Админ: $SEAFILE_ADMIN_EMAIL, HTTPS: https://$SEAFILE_SERVER_HOSTNAME:$HTTPS_PORT"
@@ -41,6 +68,9 @@ default_bits       = 4096
 prompt             = no
 default_md         = sha256
 req_extensions     = req_ext
+# В режиме -x509 openssl читает секцию расширений из x509_extensions, а req_extensions
+# игнорирует — без этой строки SAN не попадает в сертификат
+x509_extensions    = req_ext
 distinguished_name = dn
 
 [ dn ]
@@ -61,7 +91,10 @@ EOF
 
 if [ ! -f certs/selfsigned.crt ] || [ ! -f certs/selfsigned.key ]; then
   echo "🔐 Генерирую самоподписанный сертификат для $SEAFILE_SERVER_HOSTNAME ($LOCAL_IP)..."
-  openssl req -x509 -nodes -days 3650 -newkey rsa:4096     -keyout certs/selfsigned.key     -out certs/selfsigned.crt     -config "$OPENSSL_CONF_FILE"
+  # umask 077 в субшелле: приватный ключ не должен создаваться world-readable
+  (umask 077; openssl req -x509 -nodes -days 3650 -newkey rsa:4096     -keyout certs/selfsigned.key     -out certs/selfsigned.crt     -config "$OPENSSL_CONF_FILE")
+  chmod 600 certs/selfsigned.key
+  chmod 644 certs/selfsigned.crt
 else
   echo "🔐 Сертификаты уже существуют, пропускаю генерацию."
 fi
@@ -70,19 +103,28 @@ fi
 echo "🐳 Запускаю docker compose..."
 docker compose up -d
 
+# Том смонтирован как ./seafile:/shared, а конфиги Seafile лежат в /shared/seafile/conf
+CONF_DIR="seafile/seafile/conf"
+
 echo "⏳ Жду инициализации Seafile (это может занять 15-60 сек)."
 for i in {1..60}; do
-  if [ -d "seafile/conf" ]; then
+  if [ -d "$CONF_DIR" ]; then
     break
   fi
   sleep 2
 done
 
-# Прописываем внешние URLs и заголовки для работы за nginx+https
-CONF_DIR="seafile/conf"
-mkdir -p "$CONF_DIR"
+if [ ! -d "$CONF_DIR" ]; then
+  echo "❌ Seafile не инициализировался за 120с"
+  docker compose logs seafile
+  exit 1
+fi
 
-# ccnet.conf
+# Прописываем внешние URLs и заголовки для работы за nginx+https
+
+# ccnet.conf — SERVICE_URL валиден только для Seafile 11.x (образ запинен в docker-compose.yml).
+# В 12+ настройка удалена; при обновлении образа этот блок и FILE_SERVER_ROOT ниже надо убрать,
+# а URL задавать через SEAFILE_SERVER_PROTOCOL/SEAFILE_SERVER_HOSTNAME.
 CCNET_CONF="$CONF_DIR/ccnet.conf"
 if [ ! -f "$CCNET_CONF" ]; then
   echo "[General]" > "$CCNET_CONF"
@@ -110,8 +152,7 @@ echo "🔁 Перезапускаю контейнеры для применен
 docker compose restart seafile nginx
 
 echo "✅ Seafile установлен и доступен по адресу: https://$SEAFILE_SERVER_HOSTNAME:$HTTPS_PORT"
-echo "   Логин администратора: $SEAFILE_ADMIN_EMAIL"
-echo "   Пароль администратора: $SEAFILE_ADMIN_PASSWORD"
+echo "   Логин администратора: $SEAFILE_ADMIN_EMAIL (пароль — из вашего .env)"
 
 echo ""
 echo "💖 Поддержать разработчика (USDT TRC20)"
