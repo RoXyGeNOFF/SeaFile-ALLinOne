@@ -1,3 +1,6 @@
+> [!IMPORTANT]
+> **Репозиторий больше не развивается. Используйте [seafile-docker](https://github.com/RoXyGeNOFF/seafile-docker)**: один установщик для домена и локальной сети, Seafile 13, проверенные бэкап и восстановление.
+
 # Seafile ALL-in-One: локальная установка в Docker с HTTPS
 
 Bash-инсталлятор, который поднимает self-hosted файловое хранилище **Seafile** в локальной сети одной командой: ставит Docker, генерирует самоподписанный TLS-сертификат с SAN на IP сервера и запускает docker compose со стеком MariaDB + memcached + Seafile + nginx на HTTPS.
